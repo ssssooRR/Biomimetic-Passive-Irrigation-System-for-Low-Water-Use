@@ -27,6 +27,60 @@ FONT_CAP = ("Helvetica", 9, "bold")
 UNITS = ["mm", "cm", "in"]
 TO_MM = {"mm": 1.0, "cm": 10.0, "in": 25.4}
 
+EXPORT_TYPES = ["STL", "STEP", "AMF", "SVG", "TJS", "DXF", "VRML", "VTP", "3MF", "BREP", "BIN"]
+EXPORT_EXTENSIONS = {
+    "STL": ".stl",
+    "STEP": ".step",
+    "AMF": ".amf",
+    "SVG": ".svg",
+    "TJS": ".json",
+    "DXF": ".dxf",
+    "VRML": ".wrl",
+    "VTP": ".vtp",
+    "3MF": ".3mf",
+    "BREP": ".brep",
+    "BIN": ".bin",
+}
+EXPORT_TYPES_WITHOUT_TOLERANCE = {"SVG", "STEP", "BREP", "BIN"}
+EXPORT_OPTION_SPECS = {
+    "STL": [
+        ("ASCII", "ascii", "bool", False),
+        ("Relative", "relative", "bool", False),
+        ("Parallel", "parallel", "bool", True),
+    ],
+    "STEP": [
+        ("Write pcurves", "write_pcurves", "bool", True),
+        ("Precision mode", "precision_mode", "int", 0),
+    ],
+    "AMF": [],
+    "SVG": [
+        ("Width", "width", "int", 800),
+        ("Height", "height", "int", 240),
+        ("Margin left", "marginLeft", "float", 200),
+        ("Margin top", "marginTop", "float", 20),
+        ("Projection direction", "projectionDir", "tuple_float", "-1.75, 1.1, 5"),
+        ("Show axes", "showAxes", "bool", True),
+        ("Stroke width", "strokeWidth", "float", -1.0),
+        ("Stroke color", "strokeColor", "tuple_int", "0, 0, 0"),
+        ("Hidden color", "hiddenColor", "tuple_int", "160, 160, 160"),
+        ("Show hidden", "showHidden", "bool", True),
+        ("Focus", "focus", "optional_float", ""),
+    ],
+    "TJS": [],
+    "DXF": [
+        ("Approximation", "approx", "optional_choice", "", ["", "spline", "arc"]),
+        ("DXF tolerance", "tolerance", "float", 0.001),
+        ("Document units", "doc_units", "int", 4),
+    ],
+    "VRML": [],
+    "VTP": [],
+    "3MF": [
+        ("Unit", "unit", "choice", "millimeter", ["micron", "millimeter", "centimeter", "meter", "inch", "foot"]),
+    ],
+    "BREP": [],
+    "BIN": [],
+}
+
 # ── Field definitions (kept from your original structure) ───────
 SHARED_FIELDS = [
     ("Rim outer diameter", "d_rim_out", 215.0, "dim"),
@@ -238,11 +292,11 @@ class App(tk.Tk):
         header.pack(fill="x")
         body = tk.Frame(frame, bg=SURFACE, padx=10, pady=8)
         body.pack(fill="x")
-        frame.body = body  # attach for convenience
+        frame.body = body # type: ignore - attach body frame for easy access later
         return frame
 
     def _populate_fields(self, section_frame: tk.Frame, scope: str, fields: list[tuple]):
-        body = section_frame.body
+        body = section_frame.body # type: ignore - access body frame attached in _make_section_frame
 
         # Column layout:
         # 0 = label, 1 = entry, 2 = unit label
@@ -467,14 +521,33 @@ class App(tk.Tk):
         except Exception:
             messagebox.showinfo(
                 "Preview unavailable",
-                "Could not open a live preview (ocp_vscode not available).\n\n"
-                "You can still export an STL from the Save dialog.",
+                "You can still export the model from the Save dialog.",
             )
+    def _save_object(self, obj, out_path: str, exportType: str, tolerance: float = 0.01, angularTolerance: float = 0.1, opt: dict | None = None):
+        """
+        Save the object to the specified path with given export type and options.
+        """
+        opt = opt or {}
+        if exportType == "STL":
+            cq.Assembly(obj).toCompound().exportStl(
+                out_path,
+                tolerance=tolerance,
+                angularTolerance=angularTolerance,
+                relative=opt.get("relative", False),
+                ascii=opt.get("ascii", False),
+                parallel=opt.get("parallel", True),
+            )
+        else:
+            cq.exporters.export(obj, out_path, exportType, tolerance, angularTolerance, opt) # type: ignore
+        
+        messagebox.showinfo("Saved", f"Saved {exportType} to:\n{out_path}")
+
+
 
     # ── Save dialog ───────────────────────────────────────────────
     def _open_save_dialog(self, obj, model_kind: str, params_mm: dict):
         dlg = tk.Toplevel(self)
-        dlg.title("Save STL")
+        dlg.title(f'Save {model_kind.title()}')
         dlg.configure(bg=BG)
         dlg.resizable(False, False)
         dlg.transient(self)
@@ -490,6 +563,10 @@ class App(tk.Tk):
 
         path_var = tk.StringVar(value=default_dir)
         name_var = tk.StringVar(value=filename_default)
+        export_type_var = tk.StringVar(value="STL")
+        tolerance_var = tk.StringVar(value="0.01")
+        angular_tolerance_var = tk.StringVar(value="0.1")
+        option_vars: dict[str, tk.Variable] = {}
 
         tk.Label(frame, text="Output folder", bg=BG, fg=TEXT, font=FONT_SM).grid(
             row=0, column=0, sticky="w"
@@ -520,13 +597,131 @@ class App(tk.Tk):
             width=44, font=FONT_SM
         )
         name_entry.grid(row=3, column=0, sticky="w", pady=(4, 6))
-        tk.Label(frame, text=".stl will be added if missing", bg=BG, fg=TEXT_DIM, font=FONT_SM).grid(
-            row=4, column=0, sticky="w", pady=(0, 12)
+        extension_lbl = tk.Label(frame, text=".stl will be added if missing", bg=BG, fg=TEXT_DIM, font=FONT_SM)
+        extension_lbl.grid(row=4, column=0, sticky="w", pady=(0, 12))
+
+        tk.Label(frame, text="Export type", bg=BG, fg=TEXT, font=FONT_SM).grid(
+            row=5, column=0, sticky="w"
         )
+        type_cb = ttk.Combobox(
+            frame,
+            values=EXPORT_TYPES,
+            textvariable=export_type_var,
+            state="readonly",
+            width=12,
+        )
+        type_cb.grid(row=6, column=0, sticky="w", pady=(4, 12))
+
+        export_options_frame = self._make_section_frame(frame, "EXPORT OPTIONS")
+        export_options_frame.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+
+        def add_option_row(row: int, label: str, var: tk.Variable, kind: str, values=None):
+            body = export_options_frame.body # type: ignore - access body frame attached in _make_section_frame
+            tk.Label(body, text=label, bg=SURFACE, fg=TEXT, font=FONT_SM).grid(
+                row=row, column=0, sticky="w", pady=4
+            )
+            if kind in {"bool"}:
+                tk.Checkbutton(
+                    body,
+                    variable=var,
+                    bg=SURFACE,
+                    activebackground=SURFACE,
+                    selectcolor=BG,
+                    fg=TEXT,
+                    activeforeground=TEXT,
+                ).grid(row=row, column=1, sticky="w", padx=(12, 8), pady=4)
+            elif kind in {"choice", "optional_choice"}:
+                ttk.Combobox(
+                    body,
+                    values=values or [],
+                    textvariable=var,
+                    state="readonly",
+                    width=18,
+                ).grid(row=row, column=1, sticky="w", padx=(12, 8), pady=4)
+            else:
+                tk.Entry(
+                    body,
+                    textvariable=var,
+                    bg=BG,
+                    fg=TEXT,
+                    insertbackground=TEXT,
+                    relief="flat",
+                    highlightbackground=BORDER,
+                    highlightcolor=ACCENT,
+                    highlightthickness=1,
+                    width=18,
+                    font=FONT_SM,
+                ).grid(row=row, column=1, sticky="w", padx=(12, 8), pady=4)
+
+        def refresh_export_options(_evt=None):
+            export_type = export_type_var.get()
+            ext = EXPORT_EXTENSIONS[export_type]
+            extension_lbl.configure(text=f"{ext} will be added if missing")
+
+            body = export_options_frame.body # type: ignore - access body frame attached in _make_section_frame
+            for child in body.winfo_children():
+                child.destroy()
+            option_vars.clear()
+
+            row = 0
+            if export_type not in EXPORT_TYPES_WITHOUT_TOLERANCE:
+                add_option_row(row, "Tolerance", tolerance_var, "float")
+                row += 1
+                add_option_row(row, "Angular tolerance", angular_tolerance_var, "float")
+                row += 1
+
+            for spec in EXPORT_OPTION_SPECS[export_type]:
+                label, key, kind, default, *rest = spec
+                values = rest[0] if rest else None
+                if kind == "bool":
+                    var = tk.BooleanVar(value=bool(default))
+                else:
+                    var = tk.StringVar(value=str(default))
+                option_vars[key] = var
+                add_option_row(row, label, var, kind, values)
+                row += 1
+
+            if row == 0:
+                tk.Label(body, text="No options for this export type.", bg=SURFACE, fg=TEXT_DIM, font=FONT_SM).grid(
+                    row=0, column=0, sticky="w", pady=4
+                )
+            body.grid_columnconfigure(0, weight=1)
+
+        def parse_option_value(key: str, kind: str, var: tk.Variable):
+            if kind == "bool":
+                return bool(var.get())
+
+            raw = str(var.get()).strip()
+            if kind == "optional_choice":
+                return raw or None
+            if kind == "choice":
+                if not raw:
+                    raise ValueError(f"{key} is required.")
+                return raw
+            if kind == "optional_float":
+                return float(raw) if raw else None
+            if kind == "float":
+                return float(raw)
+            if kind == "int":
+                return int(float(raw))
+            if kind == "tuple_float":
+                parts = [p.strip() for p in raw.split(",") if p.strip()]
+                if len(parts) != 3:
+                    raise ValueError(f"{key} must contain three comma-separated numbers.")
+                return tuple(float(p) for p in parts)
+            if kind == "tuple_int":
+                parts = [p.strip() for p in raw.split(",") if p.strip()]
+                if len(parts) != 3:
+                    raise ValueError(f"{key} must contain three comma-separated integers.")
+                return tuple(int(float(p)) for p in parts)
+            return raw
+
+        type_cb.bind("<<ComboboxSelected>>", refresh_export_options)
+        refresh_export_options()
 
         # Buttons
         btn_row = tk.Frame(frame, bg=BG)
-        btn_row.grid(row=5, column=0, columnspan=2, sticky="e")
+        btn_row.grid(row=8, column=0, columnspan=2, sticky="e")
 
         def do_cancel():
             dlg.destroy()
@@ -534,8 +729,10 @@ class App(tk.Tk):
         def do_save():
             out_dir = _expanduser(path_var.get().strip() or default_dir)
             fname = name_var.get().strip() or filename_default
-            if not fname.lower().endswith(".stl"):
-                fname += ".stl"
+            export_type = export_type_var.get()
+            ext = EXPORT_EXTENSIONS[export_type]
+            if not fname.lower().endswith(ext):
+                fname += ext
 
             if not os.path.isdir(out_dir):
                 messagebox.showerror("Invalid folder", f"Folder does not exist:\n{out_dir}")
@@ -543,10 +740,27 @@ class App(tk.Tk):
 
             out_path = os.path.join(out_dir, fname)
             try:
-                cq.Assembly(obj).toCompound().exportStl(out_path, relative=False)
-                #cq.exporters.export(obj, out_path, exportType='STL', tolerance=0.001, angularTolerance=0.1,opt={'relative': False})
-                # TODO: expand built in exporters.export method so that this ^ works; would allow for easy export file type support later.
-                messagebox.showinfo("Saved", f"Saved STL to:\n{out_path}")
+                tolerance = 0.01
+                angular_tolerance = 0.1
+                if export_type not in EXPORT_TYPES_WITHOUT_TOLERANCE:
+                    tolerance = _safe_float(tolerance_var.get())
+                    angular_tolerance = _safe_float(angular_tolerance_var.get())
+
+                opt = {}
+                for spec in EXPORT_OPTION_SPECS[export_type]:
+                    _label, key, kind, _default, *_rest = spec
+                    value = parse_option_value(key, kind, option_vars[key])
+                    if value is not None:
+                        opt[key] = value
+
+                self._save_object(
+                    obj,
+                    out_path,
+                    exportType=export_type,
+                    tolerance=tolerance,
+                    angularTolerance=angular_tolerance,
+                    opt=opt,
+                )
                 dlg.destroy()
             except Exception as e:
                 messagebox.showerror("Save failed", str(e))
